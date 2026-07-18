@@ -107,6 +107,56 @@ fig = plot_detections(tf_plot, boxes, fs=100e6, fft_size=1024)
 plt.show()
 ```
 
+### Inspect the pipeline step by step
+
+To see how the time-frequency image evolves through each stage, use `trace()`
+instead of `run()`. It runs the identical computation but returns a
+`PipelineTrace` holding every intermediate array:
+
+```python
+from pyrise import RISE, save_pipeline_steps
+
+rise = RISE()
+trace = rise.trace(tf_plot)   # same result as run(), plus all intermediates
+boxes = trace.boxes           # trace.boxes == rise.run(tf_plot)
+
+# Every stage is available as a plain array:
+trace.psd            # (F,) time-averaged PSD
+trace.noise_floor    # (F,) estimated floor
+trace.active_mask    # (F,) bool — which frequency columns survived pruning
+trace.binary         # (T, F) bool — after per-column Otsu
+trace.closed         # (T, F) bool — after 2D closing
+trace.opened         # (T, F) bool — after 2D opening
+trace.cleaned        # (T, F) bool — after horizontal 1D opening
+```
+
+Render every stage as images — one PNG per step plus a single multi-panel
+overview (`pipeline_overview.png`):
+
+```python
+paths = save_pipeline_steps(trace, "steps_out", fs=100e6, fft_size=1024)
+# writes 01_input.png … 07_detections.png + pipeline_overview.png
+```
+
+Or get the matplotlib figures directly without saving:
+
+```python
+from pyrise import plot_pipeline_steps, plot_pipeline_overview
+
+figs = plot_pipeline_steps(trace)        # dict: {"01_input": Figure, ...}
+overview = plot_pipeline_overview(trace) # single contact-sheet Figure
+```
+
+The demo can dump the steps for you:
+
+```bash
+uv run python demo.py --save-steps steps_out
+```
+
+For a narrated, run-it-yourself version, see
+[`pipeline_walkthrough.ipynb`](pipeline_walkthrough.ipynb) — it builds an example
+TF image and displays every stage inline.
+
 ### Evaluate against ground truth
 
 If you have labeled data, pass ground-truth boxes to the metrics module:
@@ -155,6 +205,12 @@ Generates a synthetic TF plot with four injected signal blocks, runs RISE, and s
 
 **`RISE.run(tf_plot) -> list[BoundingBox]`** — runs the full pipeline. Input must be shape `(T, F)` in linear power.
 
+**`RISE.trace(tf_plot) -> PipelineTrace`** — same computation as `run`, but returns every intermediate stage for inspection or visualization. `rise.run(x)` is exactly `rise.trace(x).boxes`.
+
+### `PipelineTrace`
+
+Frozen dataclass holding one run's intermediates. Fields: `tf_plot`, `psd`, `noise_floor`, `threshold`, `active_mask` (all `(F,)` except `tf_plot`), `binary`, `closed`, `opened`, `cleaned` (all `(T, F)` bool), and `boxes` (the final detections).
+
 ### `BoundingBox(t0, t1, f0, f1)`
 
 Frozen dataclass. All fields are inclusive bin indices. Convert to physical units:
@@ -170,6 +226,18 @@ f_center = (box.f0 + box.f1) / 2 * df
 ### `plot_detections(tf_plot, boxes, *, ax, db, vmin, vmax, cmap, box_color, fs, fft_size, title)`
 
 Plots the spectrogram with bounding boxes overlaid. Pass `fs` and `fft_size` for physical axis labels (MHz / ms). Returns the `matplotlib.Figure`.
+
+### `plot_pipeline_steps(trace, *, fs, fft_size, cmap) -> dict[str, Figure]`
+
+Renders each pipeline stage as its own figure. Returns an ordered dict keyed by step name (`"01_input"` … `"07_detections"`).
+
+### `plot_pipeline_overview(trace, *, fs, fft_size, cmap) -> Figure`
+
+Renders all stages as a single multi-panel contact sheet.
+
+### `save_pipeline_steps(trace, out_dir, *, overview=True, fs, fft_size, cmap, dpi=150) -> list[Path]`
+
+Writes each stage to `out_dir` as `01_input.png … 07_detections.png`, plus `pipeline_overview.png` when `overview=True`. Creates the directory if needed and returns the paths written.
 
 ---
 

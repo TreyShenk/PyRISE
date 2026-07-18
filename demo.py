@@ -6,13 +6,33 @@ simulate transmissions, runs the RISE pipeline, and plots the result.
 
 Run with:
     uv run python demo.py
+
+Save every pipeline stage as images:
+    uv run python demo.py --save-steps steps_out
 """
+
+import argparse
 
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import numpy as np
 
-from pyrise import RISE, BoundingBox, sg_noise_floor, arpls_noise_floor, plot_detections
+from pyrise import (
+    RISE,
+    BoundingBox,
+    sg_noise_floor,
+    plot_detections,
+    save_pipeline_steps,
+)
+
+parser = argparse.ArgumentParser(description="RISE synthetic demo.")
+parser.add_argument(
+    "--save-steps",
+    metavar="DIR",
+    default=None,
+    help="Also save each pipeline stage as PNGs into DIR (per-step + overview).",
+)
+args = parser.parse_args()
 
 # ── Synthetic TF plot ─────────────────────────────────────────────────────────
 
@@ -37,15 +57,22 @@ gt_boxes = [BoundingBox(t0=t0, t1=t1, f0=f0, f1=f1) for t0, t1, f0, f1, _ in SIG
 # ── Run RISE ──────────────────────────────────────────────────────────────────
 
 rise = RISE(noise_floor_fn=sg_noise_floor, psd_offset=1.0)
-detected = rise.run(tf)
+trace = rise.trace(tf)
+detected = trace.boxes
 
 print(f"Ground truth : {len(gt_boxes)} signal(s)")
 print(f"Detected     : {len(detected)} bounding box(es)")
 
+# ── Optionally save every pipeline stage ──────────────────────────────────────
+
+if args.save_steps is not None:
+    paths = save_pipeline_steps(trace, args.save_steps)
+    print(f"Saved {len(paths)} pipeline step image(s) to {args.save_steps}/")
+
 # ── Plot ──────────────────────────────────────────────────────────────────────
 
 fig, ax = plt.subplots(figsize=(12, 6))
-plot_detections(tf, detected, ax=ax, title="RISE Demo — arPLS noise floor")
+plot_detections(tf, detected, ax=ax, title="RISE Demo — Savitzky-Golay noise floor")
 
 for b in gt_boxes:
     ax.add_patch(

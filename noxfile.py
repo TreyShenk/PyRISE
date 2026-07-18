@@ -7,9 +7,16 @@ PYTHONS = ["3.10", "3.11", "3.12", "3.13", "3.14"]
 
 SMOKE_TEST = """
 import sys
+import tempfile
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")  # headless: no display needed for the figure tests
+
 import numpy as np
 from pyrise import (
-    RISE, BoundingBox, sg_noise_floor, arpls_noise_floor, plot_detections,
+    RISE, BoundingBox, PipelineTrace, sg_noise_floor, arpls_noise_floor,
+    plot_detections, save_pipeline_steps,
     iou, iou_matrix, detection_metrics, metrics_curve, EvalResult,
 )
 
@@ -54,13 +61,39 @@ curve = metrics_curve(gt, boxes_sg)
 n = len(curve["thresholds"])
 assert all(len(curve[k]) == n for k in ("pd", "pfa", "mean_iou", "f1"))
 
+# --- Pipeline trace / step visualization -------------------------------------
+rise = RISE(psd_offset=1.0)
+tr = rise.trace(tf)
+assert isinstance(tr, PipelineTrace)
+
+# run() is the single code path: run == trace().boxes
+assert rise.run(tf) == tr.boxes, "run() must equal trace().boxes"
+
+# 1-D fields have shape (F,); 2-D image fields have shape (T, F) and bool dtype
+T, F = tf.shape
+for name in ("psd", "noise_floor", "threshold", "active_mask"):
+    arr = getattr(tr, name)
+    assert arr.shape == (F,), f"{name}: expected ({F},), got {arr.shape}"
+assert tr.active_mask.dtype == bool
+for name in ("binary", "closed", "opened", "cleaned"):
+    arr = getattr(tr, name)
+    assert arr.shape == (T, F), f"{name}: expected {(T, F)}, got {arr.shape}"
+    assert arr.dtype == bool, f"{name}: expected bool, got {arr.dtype}"
+
+# save_pipeline_steps writes 7 per-step PNGs + 1 overview = 8 files
+with tempfile.TemporaryDirectory() as d:
+    paths = save_pipeline_steps(tr, d)
+    assert len(paths) == 8, f"expected 8 images, got {len(paths)}"
+    assert all(Path(p).is_file() for p in paths), "all step images must exist on disk"
+    assert (Path(d) / "pipeline_overview.png").is_file(), "overview must be written"
+
 # edge cases: no detections → pd=0, pfa=0; no GT → pd=0, pfa=1
 r_no_det = detection_metrics(gt, [])
 assert r_no_det.pd == 0.0 and r_no_det.pfa == 0.0
 r_no_gt = detection_metrics([], boxes_sg)
 assert r_no_gt.pd == 0.0 and r_no_gt.pfa == 1.0
 
-print(f"Python {sys.version[:6]}  SG={len(boxes_sg)} box(es)  arPLS={len(boxes_arpls)} box(es)  pd={result.pd:.2f}  pfa={result.pfa:.2f}  f1={result.f1:.2f}  OK")
+print(f"Python {sys.version[:6]}  SG={len(boxes_sg)} box(es)  arPLS={len(boxes_arpls)} box(es)  pd={result.pd:.2f}  pfa={result.pfa:.2f}  f1={result.f1:.2f}  trace+steps OK")
 """
 
 
