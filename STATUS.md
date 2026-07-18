@@ -221,11 +221,27 @@ with `nbformat`, zero execution errors. Demo title bug also fixed
 ("arPLS" → "Savitzky-Golay") and unused `arpls_noise_floor` import dropped from
 `demo.py`.
 
+## 8. `otsu_scale` detection-threshold knob — ✅ DONE (2026-07-18)
+Added a tunable sensitivity dial on the actual detection stage. Before this, the
+only sensitivity control was `psd_offset`, a coarse column-level gate on the PSD
+*mean* — there was no way to bias the per-cell Otsu decision or trace a detection
+ROC curve.
+- New `RISE(otsu_scale=1.0)` param: `binary[:, f] = col > thresh * otsu_scale`
+  (`pipeline.py` `_binarize`). `>1` stricter (lower Pfa/Pd), `<1` looser.
+- Multiplicative-in-linear-power by design: `1.0` reproduces the paper's
+  tuning-free Otsu output *exactly* (verified); equals a `10·log10(scale)` dB
+  offset above the Otsu threshold.
+- Complementary to `psd_offset` (coarse column gate vs. fine per-cell bias).
+- Smoke test: default parity + monotonic on-pixel count over `k ∈ {0.5,1.0,2.0}`.
+- README API table + "two sensitivity controls" note + ROC-sweep snippet.
+- **Next version bump: 0.2.0 → 0.3.0** (new public param, backward compatible).
+
 ## Future directions (not yet started)
 Candidate follow-ups if we return to this:
+- **Detection ROC helper** — a `detection_roc(gt, tf, scales=...)` that sweeps
+  `otsu_scale` and returns Pd/Pfa arrays (mirrors `metrics_curve` over IoU). The
+  `otsu_scale` knob makes this now possible; a helper + plot would close the loop.
 - **Animated output** — stitch the per-step PNGs into a GIF/MP4 (`--animate`).
-- **arPLS in the noise-floor panel** — the demo title says "arPLS" but uses
-  `sg_noise_floor`; consider a side-by-side floor comparison view.
 - **Interactive viewer** — a small matplotlib slider / ipywidgets stepper over
   `PipelineTrace` stages instead of static PNGs.
 - **Per-column Otsu threshold overlay** — expose the per-column thresholds in the

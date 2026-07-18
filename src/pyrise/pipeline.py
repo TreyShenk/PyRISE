@@ -96,6 +96,18 @@ class RISE:
         Columns whose mean PSD falls below the threshold are skipped during
         binarization. Tune this to control sensitivity — a value of 0.0 prunes
         only columns that fall below the estimated floor.
+    otsu_scale:
+        Multiplicative bias on the per-column Otsu threshold used for
+        binarization: a cell is marked signal when
+        ``power > otsu_scale * otsu_threshold[f]``. Default ``1.0`` leaves the
+        automatic (tuning-free) Otsu decision unchanged and exactly reproduces
+        the paper. Values ``> 1`` raise the bar (fewer detections, lower Pfa
+        and Pd); values ``< 1`` lower it (more detections, higher Pd and Pfa).
+        Equivalent to a ``10 * log10(otsu_scale)`` dB offset above the Otsu
+        threshold. Sweep this to trace a detection ROC curve. Complementary to
+        ``psd_offset``: that gates whole frequency columns on their PSD *mean*
+        (coarse); ``otsu_scale`` biases the per-cell decision within surviving
+        columns (fine).
     se_size_2d:
         Side length of the square 2-D morphological structuring element used
         for closing and opening. Paper uses 3.
@@ -134,11 +146,13 @@ class RISE:
         noise_floor_fn: NoiseFloorFn = sg_noise_floor,
         *,
         psd_offset: float = 0.0,
+        otsu_scale: float = 1.0,
         se_size_2d: int = 3,
         se_size_1d: int = 3,
     ) -> None:
         self.noise_floor_fn = noise_floor_fn
         self.psd_offset = psd_offset
+        self.otsu_scale = otsu_scale
         self.se_size_2d = se_size_2d
         self.se_size_1d = se_size_1d
 
@@ -220,7 +234,7 @@ class RISE:
             if col.max() == col.min():
                 continue
             thresh = threshold_otsu(col)
-            binary[:, f] = col > thresh
+            binary[:, f] = col > thresh * self.otsu_scale
         return binary
 
     def _morphological_ops(
