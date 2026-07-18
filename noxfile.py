@@ -87,6 +87,14 @@ with tempfile.TemporaryDirectory() as d:
     assert all(Path(p).is_file() for p in paths), "all step images must exist on disk"
     assert (Path(d) / "pipeline_overview.png").is_file(), "overview must be written"
 
+# --- otsu_scale detection-threshold knob -------------------------------------
+# Default 1.0 must exactly reproduce the unscaled result.
+assert RISE(psd_offset=1.0).run(tf) == RISE(psd_offset=1.0, otsu_scale=1.0).run(tf)
+# Raising otsu_scale is stricter: on-pixel count must be monotonically non-increasing.
+on_pixels = [int(RISE(psd_offset=1.0, otsu_scale=k).trace(tf).binary.sum())
+             for k in (0.5, 1.0, 2.0)]
+assert on_pixels[0] >= on_pixels[1] >= on_pixels[2], f"otsu_scale not monotonic: {on_pixels}"
+
 # edge cases: no detections → pd=0, pfa=0; no GT → pd=0, pfa=1
 r_no_det = detection_metrics(gt, [])
 assert r_no_det.pd == 0.0 and r_no_det.pfa == 0.0

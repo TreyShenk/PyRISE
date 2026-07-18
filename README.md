@@ -194,14 +194,32 @@ Generates a synthetic TF plot with four injected signal blocks, runs RISE, and s
 
 ## API Reference
 
-### `RISE(noise_floor_fn, *, psd_offset, se_size_2d, se_size_1d)`
+### `RISE(noise_floor_fn, *, psd_offset, otsu_scale, se_size_2d, se_size_1d)`
 
 | Parameter | Default | Description |
 |---|---|---|
 | `noise_floor_fn` | `sg_noise_floor` | Noise floor estimator. Any `(psd) -> noise_floor` callable. |
 | `psd_offset` | `0.0` | Additive offset (linear power) above the noise floor for column pruning. Raise to suppress false alarms. |
+| `otsu_scale` | `1.0` | Multiplicative bias on the per-column Otsu detection threshold (`power > otsu_scale * otsu_threshold`). `> 1` = stricter (lower Pfa/Pd), `< 1` = looser (higher Pd/Pfa). Sweep it to trace a detection ROC curve. See below. |
 | `se_size_2d` | `3` | Side length of the square 2D morphological structuring element. |
 | `se_size_1d` | `3` | Length of the horizontal 1D structuring element. |
+
+**Two sensitivity controls, at different granularities.** `psd_offset` gates whole
+frequency columns on their time-averaged PSD *mean* (coarse — decides which columns
+are considered at all). `otsu_scale` biases the per-cell decision *within* surviving
+columns (fine — the actual detection threshold). Default `otsu_scale=1.0` leaves the
+paper's tuning-free Otsu decision exactly unchanged; it's equivalent to a
+`10·log10(otsu_scale)` dB offset above the automatic threshold.
+
+```python
+# Stricter detection — fewer false alarms
+rise = RISE(otsu_scale=2.0)     # +3 dB above the Otsu threshold
+
+# Sweep the detection threshold to trace a Pd/Pfa (ROC) curve
+for k in [0.5, 0.75, 1.0, 1.5, 2.0, 3.0]:
+    boxes = RISE(otsu_scale=k).run(tf_plot)
+    ...  # feed boxes + ground truth into detection_metrics
+```
 
 **`RISE.run(tf_plot) -> list[BoundingBox]`** — runs the full pipeline. Input must be shape `(T, F)` in linear power.
 
