@@ -55,6 +55,19 @@ uv sync              # core deps
 uv sync --extra arpls  # with arPLS support
 ```
 
+### TorchSig (optional, for validation only)
+
+The [TorchSig](https://github.com/TorchDSP/torchsig) validation path is optional
+and **not required by the core library**. TorchSig is a heavy dependency
+(torch/torchaudio) whose current install is an editable git clone:
+
+```bash
+git clone https://github.com/TorchDSP/torchsig.git
+pip install -e ./torchsig
+```
+
+See [Validation with TorchSig](#validation-with-torchsig) below.
+
 ## Usage
 
 > **Note:** `tf_plot` must be in **linear power** (not dB). Convert with `10 ** (tf_db / 10)`.
@@ -71,6 +84,28 @@ boxes = rise.run(tf_plot)  # tf_plot: np.ndarray shape (T, F), linear power
 for b in boxes:
     print(f"Signal at t=[{b.t0},{b.t1}] f=[{b.f0},{b.f1}] (bin indices)")
 ```
+
+### From raw IQ samples
+
+If you have complex baseband IQ (e.g. from an SDR), `iq_to_tf` turns it into the
+`(T, F)` linear-power TF plot RISE expects — a thin wrapper over
+`scipy.signal.ShortTimeFFT`:
+
+```python
+from pyrise import RISE, iq_to_tf
+
+tf_plot = iq_to_tf(iq, fs=fs, fft_size=1024)   # iq: 1-D complex array
+boxes = RISE(otsu_scale=3.0).run(tf_plot)
+```
+
+The spectrum is **centered** (`fft_mode="centered"`), correct for complex
+baseband: the band spans `[-fs/2, +fs/2)` and frequency bin 0 = `-fs/2`.
+
+> **Tip:** IQ-derived TF power is *un-normalized* (its scale depends on the
+> window and FFT size), so the absolute `psd_offset` is awkward here — and
+> `sg_noise_floor` can even go slightly negative on a spiky PSD. Prefer
+> `otsu_scale` (multiplicative, **scale-invariant**) as your sensitivity knob for
+> IQ input.
 
 ### Swap the noise floor estimator
 
@@ -184,6 +219,45 @@ independently checks whether *any* detection overlaps it above the threshold, an
 detection independently checks whether *any* ground-truth box covers it. This is not
 optimal assignment — a single detection can validate multiple ground-truth boxes.
 
+### Validation with TorchSig
+
+[TorchSig](https://github.com/TorchDSP/torchsig) can generate many labeled RF
+signals with ground-truth bounding boxes — a natural source for validating and
+refining RISE. **The core library never depends on TorchSig**; the interop helpers
+are duck-typed on TorchSig's metadata fields, and TorchSig is used only as a
+labeled signal source (its IQ, run through PyRISE's own `iq_to_tf`).
+
+```python
+import numpy as np
+from pyrise import RISE, detection_metrics, torchsig_sample_to_rise
+
+# `data` = complex IQ, `metadata` = a sample's component_signals (list of SignalMetadata)
+tf_plot, gt = torchsig_sample_to_rise(data, metadata, fs=fs, fft_size=512)
+tf_plot = tf_plot / np.median(tf_plot)             # normalize noise floor to ~1
+det = RISE(psd_offset=5.0, se_size_2d=13, se_size_1d=13).run(tf_plot)
+result = detection_metrics(gt, det, iou_threshold=0.3)
+```
+
+> **Finding.** Real TorchSig signals are *modulated* (QAM/OFDM/…), so their
+> time-frequency footprint is textured, not a solid block. RISE's default 3×3
+> morphology fragments that texture — **larger structuring elements** (`se_size ≈
+> 13`) bridge it and recover coherent detections. Verified against TorchSig 2.1.1,
+> these defaults give an honest baseline of about **Pd 0.65 / F1 0.6** on wideband
+> samples — a starting point for refinement, which is what this path is for.
+
+Lower-level converters are also exported: `boxes_from_signal_metadata` (from Hz /
+sample fields) and `boxes_from_yolo` (from normalized YOLO tuples).
+
+A ready-to-run harness ships in two forms — install TorchSig first (see
+[Installation](#torchsig-optional-for-validation-only)):
+
+```bash
+python validate_torchsig.py --n 50           # tuned defaults (fft 512, se 13)
+```
+
+and [`torchsig_validation.ipynb`](torchsig_validation.ipynb) for an interactive
+walkthrough with an example detections-vs-ground-truth plot.
+
 ### Run the demo
 
 ```bash
@@ -240,6 +314,29 @@ df = fs / fft_size          # Hz per frequency bin
 t_start = box.t0 * dt
 f_center = (box.f0 + box.f1) / 2 * df
 ```
+
+### `iq_to_tf(iq, *, fs, fft_size, hop=None, window="hann") -> np.ndarray`
+
+Converts a 1-D complex IQ array into a `(T, F)` linear-power TF plot via
+`scipy.signal.ShortTimeFFT` (`fft_mode="centered"` — bin 0 = `-fs/2`). `hop`
+defaults to `fft_size // 4`. Output is real, non-negative, and ready for `RISE.run`.
+
+### `boxes_from_signal_metadata(metadata, *, fs, fft_size, n_samples, n_time_frames) -> list[BoundingBox]`
+
+Converts an iterable of TorchSig-style `SignalMetadata` (duck-typed on
+`center_freq`/`bandwidth` in Hz and `start_in_samples`/`duration_in_samples`, with
+a `to_dict()` fallback) into inclusive-bin `BoundingBox` ground truth. Frequency
+maps to centered bins; time maps by sample fraction (robust to STFT edge padding).
+
+### `boxes_from_yolo(yolo_labels, *, n_time_frames, fft_size) -> list[BoundingBox]`
+
+Converts normalized YOLO tuples `(class_index, x_center, y_center, w, h)` (or the
+4-tuple `(xc, yc, w, h)`) — x = time, y = frequency — into `BoundingBox` bins.
+
+### `torchsig_sample_to_rise(data, metadata, *, fs, fft_size, hop=None, window="hann") -> (np.ndarray, list[BoundingBox])`
+
+Convenience wrapper: `iq_to_tf(data)` + `boxes_from_signal_metadata(metadata)`.
+Returns `(tf_plot, gt_boxes)` ready for `RISE.run` and `detection_metrics`.
 
 ### `plot_detections(tf_plot, boxes, *, ax, db, vmin, vmax, cmap, box_color, fs, fft_size, title)`
 

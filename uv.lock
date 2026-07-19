@@ -994,7 +994,7 @@ wheels = [
 
 [[package]]
 name = "pyrise"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "matplotlib", version = "3.10.9", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -1025,7 +1025,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.23.0" },
     { name = "pybaselines", marker = "extra == 'arpls'", specifier = ">=1.0.0" },
     { name = "scikit-image", specifier = ">=0.19.0" },
-    { name = "scipy", specifier = ">=1.9.0" },
+    { name = "scipy", specifier = ">=1.12.0" },
 ]
 provides-extras = ["arpls"]
 
