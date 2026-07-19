@@ -248,3 +248,79 @@ Candidate follow-ups if we return to this:
   trace and visualize them (currently only the binary result is captured).
 - **Physical units in the noise-floor panel** — it's always in frequency *bins*;
   could honor `fs`/`fft_size` like the image panels do.
+
+---
+
+# 9. IQ processor + TorchSig validation path — ✅ IMPLEMENTED, NOT YET COMMITTED (2026-07-18, v0.4.0)
+
+Two additions (approved plan in `~/.claude/plans/i-like-where-this-synchronous-eclipse.md`):
+
+- **`src/pyrise/iq.py`** — `iq_to_tf(iq, *, fs, fft_size, hop, window)`: thin wrapper over
+  `scipy.signal.ShortTimeFFT` (`fft_mode="centered"`, bin 0 = −fs/2) → `(T, F)` linear power.
+  Bumped `scipy>=1.12`.
+- **`src/pyrise/interop.py`** — `boxes_from_signal_metadata`, `boxes_from_yolo`,
+  `torchsig_sample_to_rise`. **Duck-typed, no torchsig import** → core stays torchsig-free.
+- **`validate_torchsig.py` + `torchsig_validation.ipynb`** — verified end-to-end against **real
+  TorchSig 2.1.1** (installed ephemerally via `uv run --with torchsig`; NOT added to
+  pyproject/lock — that would drag in the torch stack, 43→102 packages).
+- Smoke test extended (IQ tone→bin→detect, exact interop conversions); README updated; version
+  0.3.0 → 0.4.0; lock synced (lean, 43 packages).
+
+**Deviation from plan:** no `torchsig` extra in pyproject (documented git-install instead);
+notebook kept its embedded outputs (runs cleanly).
+
+**Still TODO for this feature:** commit/ship v0.4.0 (branch → PR → merge). Not done yet because the
+investigation below is more important to record first.
+
+---
+
+# 10. RISE performance on real (TorchSig) data — FINDINGS & BACKLOG (deferred)
+
+Investigating a bad example plot (RISE detecting noise-only regions; GT seemingly not matching).
+
+## TorchSig labels verified CORRECT ✅
+- Measured band-energy tracks `snr_db` across all sampled signals (49 dB → +32 dB over noise;
+  4 dB → +3.7 dB, barely above noise). Verification scripts were in scratchpad (not kept).
+- The "GT box over a dark region" concern = a **genuinely low-SNR signal** (~1–7 dB), near the
+  noise floor and near-invisible when a strong neighbor stretches the color scale. Label is right.
+- **Signals only occupy the center half of the band** (`±fs/4`, bins 128–384 for F=512): TorchSig
+  default runs at **2× oversampling**, leaving **noise-only guard bands** at the edges. No signal
+  exceeds ±fs/2 → no aliasing; our frequency mapping (`iq_to_tf` centered + `boxes_from_*`) is correct.
+
+## RISE failure diagnosis
+The guard-band false alarms are really a **column-pruning failure**, and it's a *coupled* problem:
+1. **Per-column Otsu always finds a split — even on pure noise** (noise is unimodal; Otsu forces a
+   ~50/50 split → speckle). The design relies on pruning to ensure Otsu only sees signal columns.
+2. **Column *mean* is a weak discriminator** — across 512 columns, some noise means clear the
+   `noise_floor + psd_offset` gate and some weak-signal means don't; one scalar can't separate them.
+3. **Large SEs amplify the leak** — modulation texture (QAM/OFDM) forced `se≈13`, but a 13×13
+   *closing* fuses a few leaked noise specks into a big false blob. The knob that fixes fragmentation
+   manufactures the false boxes. → texture ⇒ big SE ⇒ leaks become blobs.
+
+## Improvement options (complementary, not competing)
+- **Pooling (preprocess):** average-pool the TF in time/freq → dissolves modulation texture (signal
+  region solid again ⇒ back to `se=3`, breaking the coupling) AND raises per-cell SNR. Non-invasive.
+- **CFAR binarization:** threshold at `power > noise_floor[f] × margin` instead of per-column Otsu →
+  noise stays empty by construction, controlled false-alarm rate. Reuses existing noise-floor estimators.
+- **Robust column pruning:** keep a column only on genuine bimodal separation / temporal persistence.
+  Cheaper patch on the existing prune stage.
+- Likely endgame = **pooling + one noise-rejection method**.
+
+## Evaluation gap to fix FIRST
+Current Pd counts **every** GT signal, including 1–4 dB ones that are **physically undetectable**.
+→ **Stratify Pd by SNR** (e.g. Pd for >10 dB, >20 dB) and report Pfa separately, so "improvement"
+becomes measurable (drive Pfa↓ and Pd-for-detectable↑) instead of chasing an impossible Pd=1.
+
+## Design constraint (user)
+Tension: this is meant to be a **faithful implementation of the published RISE algorithm** — don't
+want to drastically change it — *but* it has to actually work to be useful. **Resolution:** keep the
+paper-faithful pipeline as the **default**; add any improvement as **opt-in, pluggable** pieces
+(mirror the existing `noise_floor_fn` design — e.g. a `binarizer` strategy Otsu[default]/CFAR, and an
+optional preprocessing hook). Faithful port stays intact; practical variants layer on top.
+
+## Recommended sequence (when we return)
+1. Fix the eval — SNR-stratified Pd + Pfa in the harness (small; makes everything after measurable).
+2. Pooling — biggest structural win, non-invasive; may let us drop back to `se=3`.
+3. CFAR — add only if noise rejection is still insufficient after pooling.
+
+_Status: DEFERRED — user undecided on direction; revisit later._
